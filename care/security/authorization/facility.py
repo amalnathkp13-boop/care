@@ -43,6 +43,13 @@ class FacilityAccess(AuthorizationHandler):
             root=True,
         )
 
+    def can_view_facility_sales_summary(self, user, facility):
+        return self.check_permission_in_facility_organization(
+            [FacilityPermissions.can_view_facility_sales_summary.name],
+            user,
+            facility=facility,
+        )
+
     def can_submit_facility_questionnaire(self, user, facility):
         return self.check_permission_in_organization(
             [QuestionnairePermissions.can_submit_questionnaire.name],
