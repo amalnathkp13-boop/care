@@ -1,21 +1,26 @@
 # Clinic owner sales dashboard
 
-Open a facility's **Overview** page while signed in as a Facility Admin on its
-root organization, or as a system administrator. Other staff do not see the
-dashboard, and the summary API rejects their requests.
+Open a facility's **Overview** page while signed in with a role that has the
+`can_view_facility_sales_summary` permission in that facility: Facility Admin,
+Administrator and Admin by default, or any custom role given it. System
+administrators always see it. Other staff do not see the dashboard, and the
+summary API rejects their requests.
 
 Select **Daily** or **Monthly**, then choose a date or month. Reporting dates use
-India time (`Asia/Kolkata`) and amounts use INR. The selector and API support
+the server's time zone (`TIME_ZONE`, India time by default) and amounts use INR. The selector and API support
 2000 through 2100. Refresh manually or leave the dashboard open for its
 one-minute refresh.
 
 - **Billed sales:** signed gross amounts of issued/balanced invoices by issue
   date, including discounts and taxes. Refund invoices reduce sales. Draft,
-  cancelled, erroneous, deleted and locked invoices are excluded.
+  cancelled, erroneous and deleted invoices are excluded. Locked invoices
+  count: locking only limits who may open an invoice.
 - **Net collected:** completed active payments and advances by payment date,
   less refunds/credits. Internal account adjustments are not new collections.
-- **Total pending balance:** current positive invoiced debt on each account,
-  across all dates. Unissued charges are not included. A credit on one account
+- **Total pending balance:** current positive debt on each account, across
+  all dates, worked out exactly as the account page does: every invoice that is
+  not cancelled or entered in error, drafts included, less completed payments
+  and adjustments, plus refunds. Charges not yet on any invoice are not included. A credit on one account
   does not hide another account's debt; remaining credits appear separately.
 
 Click **Total pending balance** or **View patients** to open the unpaid accounts.
@@ -40,7 +45,8 @@ the server. Invoice and payment sums are aggregated separately to avoid
 multiplying totals when an account has several of each.
 
 No database migrations, automatic sample records or new user credentials are
-required. Existing Facility Admin assignments work without a role migration.
+required. The new permission is added to roles by `sync_permissions_roles`,
+which runs when the backend's workers start.
 
 Backend regression tests:
 

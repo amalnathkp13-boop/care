@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
+from django.core.management import call_command
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -9,13 +10,20 @@ from care.emr.models.invoice import Invoice
 from care.emr.models.organization import FacilityOrganizationUser
 from care.emr.models.patient import Patient
 from care.emr.models.payment_reconciliation import PaymentReconciliation
+from care.emr.resources.account.sync_items import sync_account_items
 from care.emr.resources.facility.sales_summary import CLINIC_TIMEZONE, get_sales_summary
 from care.facility.models import Facility
-from care.security.models import RoleModel
+from care.security.models import PermissionModel, RoleModel, RolePermission
+from care.security.permissions.facility import FacilityPermissions
+from care.security.roles.role import ADMINISTRATOR, STAFF_ROLE
 from care.users.models import User
 
 
 class OwnerSalesSummaryTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("sync_permissions_roles", verbosity=0)
+
     def setUp(self):
         self.owner = User.objects.create(username="owner", phone_number="+447700900101")
         self.facility = Facility.objects.create(
@@ -91,7 +99,6 @@ class OwnerSalesSummaryTests(TestCase):
         self.invoice("-2000", is_refund=True)
         for status in ["draft", "cancelled", "entered_in_error"]:
             self.invoice("9999", status=status)
-        self.invoice("9999", locked=True)
         self.invoice("9999", deleted=True)
         self.payment("10000")
         self.payment("1000", is_credit_note=True)
@@ -108,7 +115,31 @@ class OwnerSalesSummaryTests(TestCase):
         self.assertEqual(result["day"]["sales"], "18000.00")
         self.assertEqual(result["day"]["collected"], "9000.00")
         self.assertEqual(result["day"]["refunds"], "1000.00")
-        self.assertEqual(result["pending_balance"], "9000.00")
+        # A draft is not a sale yet, but the patient owes it, as on the account page.
+        self.assertEqual(result["pending_balance"], "18999.00")
+
+    def test_locked_invoices_are_still_sales_and_debt(self):
+        self.invoice("20000", locked=True)
+        self.payment("5000")
+        result = get_sales_summary(self.facility, self.day)
+        self.assertEqual(result["day"]["sales"], "20000.00")
+        self.assertEqual(result["pending_balance"], "15000.00")
+
+    def test_pending_balance_matches_the_account_page(self):
+        self.invoice("20000", locked=True)
+        self.invoice("-2000", is_refund=True)
+        self.invoice("5000", status="draft", issue_date=None)
+        self.invoice("9999", status="cancelled")
+        self.payment("10000")
+        self.payment("1000", is_credit_note=True)
+        self.payment("500", reconciliation_type="adjustment")
+        account = Account.objects.get(pk=self.account.pk)
+        sync_account_items(account)
+        row = get_sales_summary(self.facility, self.day)["pending_details"][0]
+        self.assertEqual(Decimal(row["total_bill"]), account.total_gross)
+        self.assertEqual(Decimal(row["total_paid"]), account.total_paid)
+        self.assertEqual(Decimal(row["balance"]), account.total_balance)
+        self.assertEqual(row["balance"], "13500.00")
 
     def test_advances_do_not_hide_another_account_debt(self):
         self.invoice("20000")
@@ -153,7 +184,7 @@ class OwnerSalesSummaryTests(TestCase):
             "20000", title="Root canal", charge_items_copy=[{"title": "Root canal"}]
         )
         self.invoice("5000", title="Crown", charge_items_copy=[{"title": "Crown"}])
-        self.invoice("9999", status="draft", title="Unissued treatment")
+        self.invoice("9999", status="cancelled", title="Cancelled treatment")
         self.payment("10000")
         self.payment("1000", is_credit_note=True)
         paid_account = Account.objects.create(
@@ -197,6 +228,11 @@ class OwnerSalesSummaryTests(TestCase):
         )
         self.client.force_authenticate(staff)
         self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.assertFalse(
+            self.client.get(f"/api/v1/facility/{self.facility.external_id}/")
+            .json()
+            .get("can_view_sales_summary")
+        )
         self.client.force_authenticate(other_owner)
         self.assertEqual(self.client.get(self.url).status_code, 404)
         self.client.force_authenticate(None)
@@ -216,3 +252,42 @@ class OwnerSalesSummaryTests(TestCase):
         self.assertEqual(result["month_totals"]["sales"], "0.00")
         self.assertEqual(result["pending_balance"], "0.00")
         self.assertEqual(len(result["trend"]), 28)
+
+    def test_access_follows_the_permission_not_a_role_name(self):
+        def member(username, role):
+            user = User.objects.create(
+                username=username, phone_number=f"+4477009002{len(username):02d}"
+            )
+            FacilityOrganizationUser.objects.create(
+                organization=self.facility.default_internal_organization,
+                user=user,
+                role=role,
+            )
+            return user
+
+        administrator = member(
+            "administrator", RoleModel.objects.get(name=ADMINISTRATOR.name)
+        )
+        custom = RoleModel.objects.create(name="Clinic accountant test")
+        RolePermission.objects.create(
+            role=custom,
+            permission=PermissionModel.objects.get(
+                slug=FacilityPermissions.can_view_facility_sales_summary.name
+            ),
+        )
+        accountant = member("accountant", custom)
+        staff = member("staff-role", RoleModel.objects.get(name=STAFF_ROLE.name))
+        for user, allowed in [
+            (administrator, True),
+            (accountant, True),
+            (staff, False),
+        ]:
+            with self.subTest(user=user.username):
+                self.client.force_authenticate(user)
+                self.assertEqual(
+                    self.client.get(self.url).status_code, 200 if allowed else 403
+                )
+                facility = self.client.get(
+                    f"/api/v1/facility/{self.facility.external_id}/"
+                ).json()
+                self.assertEqual(facility["can_view_sales_summary"], allowed)

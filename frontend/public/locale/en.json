@@ -6836,7 +6836,7 @@
     "invoices": "View invoices",
     "payments": "View payments",
     "accounts": "View patient balances",
-    "definitions": "Sales use invoice issue dates. Collections use payment dates, including advance payments, less refunds / credits. Drafts, cancelled records and locked invoices are excluded. Pending is the current unpaid amount on issued invoices across all accounts; advances on one account do not reduce another account’s debt. Internal account adjustments are excluded from collections.",
+    "definitions": "Sales use invoice issue dates. Collections use payment dates, including advance payments, less refunds / credits. Drafts and cancelled records are not sales. Pending is the current unpaid amount on each account, matching the account page (draft invoices included); advances on one account do not reduce another account’s debt. Internal account adjustments are excluded from collections.",
     "view_pending": "View patients with pending balances",
     "view_patients": "View patients",
     "pending_title": "Patients with pending balances",

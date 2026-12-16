@@ -5,34 +5,26 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.db.models import Case, DecimalField, F, Sum, When
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 
 from care.emr.models.account import Account
 from care.emr.models.invoice import Invoice
-from care.emr.models.organization import FacilityOrganizationUser
 from care.emr.models.payment_reconciliation import PaymentReconciliation
-from care.security.roles.role import FACILITY_ADMIN_ROLE
+from care.emr.resources.invoice.spec import INVOICE_CANCELLED_STATUS
+from care.security.authorization.base import AuthorizationController
 
-CLINIC_TIMEZONE = ZoneInfo("Asia/Kolkata")
+CLINIC_TIMEZONE = ZoneInfo(settings.TIME_ZONE)
 ZERO = Decimal(0)
 MIN_REPORT_YEAR = 2000
 MAX_REPORT_YEAR = 2100
 
 
 def can_view_sales_summary(user, facility):
-    return (
-        user.is_superuser
-        or FacilityOrganizationUser.objects.filter(
-            user=user,
-            organization__facility=facility,
-            organization__org_type="root",
-            organization__deleted=False,
-            role__name=FACILITY_ADMIN_ROLE.name,
-            role__is_archived=False,
-            role__deleted=False,
-        ).exists()
+    return AuthorizationController.call(
+        "can_view_facility_sales_summary", user, facility
     )
 
 
@@ -42,14 +34,16 @@ def get_sales_summary(facility, selected_date):
     next_month = month_start + timedelta(days=days)
     start = datetime.combine(month_start, time.min, CLINIC_TIMEZONE)
     end = datetime.combine(next_month, time.min, CLINIC_TIMEZONE)
-    # Drafts, cancellations, errors, deleted records and locked invoices are not sales.
-    invoices = Invoice.objects.filter(
+    # Balances follow the account page (sync_account_items): every invoice that
+    # is not cancelled counts, drafts included. Locking only restricts who may
+    # open an invoice, so locked invoices count everywhere.
+    billed = Invoice.objects.filter(
         facility=facility,
-        status__in=["issued", "balanced"],
-        locked=False,
         account__deleted=False,
         account__status__in=["active", "inactive", "on_hold"],
-    )
+    ).exclude(status__in=INVOICE_CANCELLED_STATUS)
+    # Sales are invoices actually issued to the patient.
+    invoices = billed.filter(status__in=["issued", "balanced"])
     payments = PaymentReconciliation.objects.filter(
         facility=facility,
         status="active",
@@ -113,7 +107,7 @@ def get_sales_summary(facility, selected_date):
 
     # Aggregate each side separately: joining invoices and payments would multiply totals.
     account_sales = dict(
-        invoices.values("account_id")
+        billed.values("account_id")
         .annotate(total=Sum("total_gross"))
         .values_list("account_id", "total")
     )
@@ -122,22 +116,20 @@ def get_sales_summary(facility, selected_date):
         .annotate(total=Sum(signed_payment))
         .values_list("account_id", "total")
     )
+    balances = {
+        pk: account_sales.get(pk, ZERO) - account_payments.get(pk, ZERO)
+        for pk in account_sales.keys() | account_payments.keys()
+    }
+    pending_ids = {pk for pk, balance in balances.items() if balance > ZERO}
+    # Only accounts that owe money are loaded, not every account of the facility.
     accounts = list(
-        Account.objects.filter(
-            facility=facility, status__in=["active", "inactive", "on_hold"]
-        )
+        Account.objects.filter(pk__in=pending_ids)
         .select_related("patient")
         .order_by("patient__name", "id")
     )
-    balances = {
-        account.pk: account_sales.get(account.pk, ZERO)
-        - account_payments.get(account.pk, ZERO)
-        for account in accounts
-    }
-    pending_ids = {pk for pk, balance in balances.items() if balance > ZERO}
     treatments = {}
     for invoice in (
-        invoices.filter(account_id__in=pending_ids)
+        billed.filter(account_id__in=pending_ids)
         .only("account_id", "title", "charge_items_copy")
         .order_by("issue_date", "id")
     ):

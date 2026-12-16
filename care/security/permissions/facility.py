@@ -33,6 +33,12 @@ class FacilityPermissions(enum.Enum):
             VOLUNTEER_ROLE,
         ],
     )
+    can_view_facility_sales_summary = Permission(
+        "Can View Facility Sales Summary",
+        "See the facility's sales, collections and patient balances",
+        PermissionContext.FACILITY,
+        [FACILITY_ADMIN_ROLE, ADMINISTRATOR, ADMIN_ROLE],
+    )
     can_update_facility = Permission(
         "Can Update on Facility",
         "Something Here",
